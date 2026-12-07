@@ -1,0 +1,1688 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>候補ルート評価システム</title>
+
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.121/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.121/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+
+  <style>
+    html, body, #cesiumContainer {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      font-family: sans-serif;
+      font-size: 18px;
+    }
+
+    #control {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: white;
+      padding: 18px;
+      border-radius: 12px;
+      z-index: 10;
+      width: 540px;
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+
+    input, select {
+      width: 100%;
+      padding: 10px;
+      margin: 6px 0;
+      font-size: 18px;
+      box-sizing: border-box;
+    }
+
+    button {
+      margin: 5px 3px;
+      padding: 10px 16px;
+      font-size: 17px;
+    }
+
+    #result, #recommendResult, #pnn50Result, #timeResult {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 8px;
+      line-height: 1.7;
+      max-height: 300px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      font-size: 17px;
+    }
+
+    #result { background: #eeeeee; }
+    #recommendResult { background: #e8f4ff; }
+    #timeResult { background: #eef9ee; }
+    #pnn50Result { background: #fff3cd; }
+
+    .routeSummaryCard {
+      margin: 10px 0;
+      padding: 12px;
+      border-radius: 10px;
+      background: #ffffff;
+      border: 1px solid #dddddd;
+    }
+
+    .routeSummaryCard.recommendedCard {
+      border: 3px solid #f2c200;
+      background: #fffbe6;
+    }
+
+    .routeNameText {
+      font-weight: bold;
+      font-size: 22px;
+      margin-bottom: 6px;
+    }
+
+    .shortestText { color: #d32f2f; font-weight: bold; }
+    .shadeText    { color: #1976d2; font-weight: bold; }
+    .greenText    { color: #2e7d32; font-weight: bold; }
+    .sunnyText    { color: #f57c00; font-weight: bold; }
+
+    .recommendBadge {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #ffd54f;
+      color: #000;
+      font-weight: bold;
+      font-size: 17px;
+    }
+
+    .sectionHeader {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: bold;
+      font-size: 20px;
+    }
+
+    .toggleButton {
+      padding: 4px 12px;
+      font-size: 20px;
+    }
+
+    .tabButtons {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .tabButtons button {
+      flex: 1;
+      padding: 10px 8px;
+      border: 1px solid #aaa;
+      background: #f3f3f3;
+      cursor: pointer;
+      font-size: 17px;
+    }
+
+    .tabButtons button.activeTab {
+      background: #d8ecff;
+      font-weight: bold;
+    }
+
+    .tabContent {
+      display: none;
+    }
+
+    .tabContent.activeContent {
+      display: block;
+    }
+
+    /* 主観評価ボタン */
+    .thermalButtons {
+      display: flex;
+      gap: 6px;
+      margin: 6px 0;
+    }
+
+    .thermalButtons button {
+      flex: 1;
+      padding: 12px 8px;
+      font-size: 18px;
+      border: 2px solid #ccc;
+      border-radius: 8px;
+      background: #f5f5f5;
+      cursor: pointer;
+    }
+
+    .thermalButtons button.thermalActive {
+      font-weight: bold;
+    }
+
+    #btnHot.thermalActive     { background: #ffcccc; border-color: #e53935; color: #c62828; }
+    #btnNormal.thermalActive  { background: #e8f4ff; border-color: #1976d2; color: #0d47a1; }
+    #btnCold.thermalActive    { background: #cce5ff; border-color: #0288d1; color: #01579b; }
+    #btnFatigue.thermalActive { background: #ffe0b2; border-color: #e65100; color: #bf360c; }
+
+    .gradientText { color: #795548; font-weight: bold; }
+  </style>
+</head>
+
+<body>
+<div id="cesiumContainer"></div>
+
+<div id="control">
+
+  <div class="sectionHeader">
+    <span>候補ルート取得</span>
+    <button class="toggleButton" onclick="toggleRouteSection()" id="routeToggleButton">−</button>
+  </div>
+
+  <div id="routeSection">
+    始点：<br>
+    <input id="origin" value="神戸大学 工学部"><br>
+
+    終点：<br>
+    <input id="destination" value="六甲駅"><br>
+
+    経由点：<br>
+    <input id="waypoint" value="" placeholder="例：六甲ケーブル下駅"><br>
+
+    日付：<br>
+    <input id="dateInput" type="date" value="2026-07-01"><br>
+
+    時刻：<br>
+    <input id="timeInput" type="time" value="14:00"><br>
+
+    評価地点数：<br>
+    <input id="sampleCountInput" type="number" value="5" min="3" max="20"><br>
+
+    <button onclick="applyDateTime()">日時を反映</button>
+    <button onclick="loadGreenWaypoint()">緑の多い経由点を自動設定</button>
+    <button onclick="getRoutes()">候補ルート取得</button>
+    <button onclick="clearRoutes()">ルート削除</button>
+    <button onclick="resetCamera()">神戸大学へ戻る</button>
+    <button onclick="flyToNavigationView()">ナビ表示</button>
+    <button onclick="evaluateAllRoutesEnvironment()">ルート環境評価</button>
+    <button onclick="evaluateShadeByTime()">時間別日陰率評価</button>
+  </div>
+
+  <hr>
+
+  <div class="sectionHeader">
+    <span>生体情報</span>
+    <button class="toggleButton" onclick="toggleBioSection()" id="bioToggleButton">−</button>
+  </div>
+
+  <div id="bioSection">
+    myBeat CSV：<br>
+    <input id="rriFile" type="file" accept=".csv" onchange="loadRriCsv(event)"><br>
+
+    pNN50：<br>
+    <input id="pnn50" type="number" value="10"><br>
+
+    <div id="pnn50Result">pNN50：未計算</div>
+
+    主観評価（温熱感）：<br>
+    <div class="thermalButtons">
+      <button id="btnHot"     onclick="setThermalState('hot')">🌡 暑い</button>
+      <button id="btnNormal"  onclick="setThermalState('normal')" class="thermalActive">😊 普通</button>
+      <button id="btnCold"    onclick="setThermalState('cold')">❄ 寒い</button>
+      <button id="btnFatigue" onclick="setThermalState('fatigue')">😓 疲れた</button>
+    </div>
+
+    <button onclick="recommendRoute()">おすすめルート判定</button>
+
+    <div style="margin-top:8px;">
+      <button onclick="showStateRecommendation('normal')">普通</button>
+      <button onclick="showStateRecommendation('hot')">暑い</button>
+      <button onclick="showStateRecommendation('cold')">寒い</button>
+      <button onclick="showStateRecommendation('fatigue')">疲れた</button>
+      <button onclick="showStateRecommendation('stress')">緊張</button>
+      <button onclick="showStateRecommendation('hotStress')">暑い＋緊張</button>
+      <button onclick="showStateRecommendation('coldStress')">寒い＋緊張</button>
+    </div>
+  </div>
+
+  <div id="result">ここに候補ルートが表示されます</div>
+
+  <hr>
+
+  <div class="tabButtons">
+    <button id="recommendTabButton" class="activeTab" onclick="showOutputTab('recommend')">推薦・評価結果</button>
+    <button id="timeTabButton" onclick="showOutputTab('time')">時間別日陰率</button>
+  </div>
+
+  <div id="recommendResult" class="tabContent activeContent">おすすめ結果がここに表示されます</div>
+  <div id="timeResult" class="tabContent">時間別日陰率評価の結果がここに表示されます</div>
+
+</div>
+
+<script>
+  const API_KEY = "AIzaSyBwpCN3KJhHsX4dwe_a6qjIbFcR3mrzyIA";
+
+  const START_LON = 135.2369;
+  const START_LAT = 34.7254;
+  const START_HEIGHT = 1200;
+
+  let routeEntities = [];
+  let routeEntityGroups = [];
+  let routeDataList = [];
+  let recommendationData = null;
+  let recommendedLabelEntity = null;
+
+  // 主観評価（温熱感）の現在状態
+  let currentThermalState = 'normal';
+
+  // 温熱感ボタンの切り替え
+  function setThermalState(state) {
+    currentThermalState = state;
+    ['btnHot', 'btnNormal', 'btnCold', 'btnFatigue'].forEach(id => {
+      document.getElementById(id).classList.remove('thermalActive');
+    });
+    const map = { hot: 'btnHot', normal: 'btnNormal', cold: 'btnCold', fatigue: 'btnFatigue' };
+    if (map[state]) {
+      document.getElementById(map[state]).classList.add('thermalActive');
+    }
+  }
+
+  const viewer = new Cesium.Viewer("cesiumContainer", {
+    timeline: false,
+    animation: false,
+    baseLayerPicker: false,
+    geocoder: false,
+    homeButton: false,
+    sceneModePicker: false,
+    navigationHelpButton: false,
+    fullscreenButton: true
+  });
+
+  viewer.scene.globe.enableLighting = true;
+  viewer.shadows = true;
+  viewer.scene.shadowMap.enabled = true;
+  viewer.scene.shadowMap.softShadows = true;
+
+  viewer.clock.shouldAnimate = false;
+  viewer.clock.currentTime = Cesium.JulianDate.fromDate(
+    new Date("2026-07-01T14:00:00+09:00")
+  );
+
+  async function loadTiles() {
+    const tileset = await Cesium.Cesium3DTileset.fromUrl(
+      "https://tile.googleapis.com/v1/3dtiles/root.json?key=" + API_KEY,
+      { showCreditsOnScreen: true }
+    );
+
+    tileset.shadows = Cesium.ShadowMode.ENABLED;
+
+    viewer.scene.primitives.add(tileset);
+
+    viewer.scene.light = new Cesium.SunLight();
+    viewer.scene.globe.enableLighting = true;
+    viewer.scene.globe.shadows = Cesium.ShadowMode.RECEIVE_ONLY;
+
+    resetCamera();
+  }
+
+  function showOutputTab(tabName) {
+    const recommendTab = document.getElementById("recommendResult");
+    const timeTab = document.getElementById("timeResult");
+    const recommendButton = document.getElementById("recommendTabButton");
+    const timeButton = document.getElementById("timeTabButton");
+
+    if (tabName === "recommend") {
+      recommendTab.classList.add("activeContent");
+      timeTab.classList.remove("activeContent");
+      recommendButton.classList.add("activeTab");
+      timeButton.classList.remove("activeTab");
+    } else {
+      recommendTab.classList.remove("activeContent");
+      timeTab.classList.add("activeContent");
+      recommendButton.classList.remove("activeTab");
+      timeButton.classList.add("activeTab");
+    }
+  }
+
+  function setRecommendText(text) {
+    showOutputTab("recommend");
+    document.getElementById("recommendResult").innerText = text;
+  }
+
+  function setRecommendHtml(html) {
+    showOutputTab("recommend");
+    document.getElementById("recommendResult").innerHTML = html;
+  }
+
+  function setTimeText(text) {
+    showOutputTab("time");
+    document.getElementById("timeResult").innerText = text;
+  }
+
+  function getSampleCount() {
+    let count = Number(document.getElementById("sampleCountInput").value);
+    if (isNaN(count)) count = 5;
+    if (count < 3) count = 3;
+    if (count > 20) count = 20;
+    document.getElementById("sampleCountInput").value = count;
+    return count;
+  }
+
+  function toggleRouteSection() {
+    const section = document.getElementById("routeSection");
+    const button = document.getElementById("routeToggleButton");
+    if (section.style.display === "none") {
+      section.style.display = "block";
+      button.innerText = "−";
+    } else {
+      section.style.display = "none";
+      button.innerText = "＋";
+    }
+  }
+
+  function toggleBioSection() {
+    const section = document.getElementById("bioSection");
+    const button = document.getElementById("bioToggleButton");
+    if (section.style.display === "none") {
+      section.style.display = "block";
+      button.innerText = "−";
+    } else {
+      section.style.display = "none";
+      button.innerText = "＋";
+    }
+  }
+
+  function applyDateTime() {
+    const date = document.getElementById("dateInput").value;
+    const time = document.getElementById("timeInput").value;
+    const dateTimeText = `${date}T${time}:00+09:00`;
+    viewer.clock.currentTime = Cesium.JulianDate.fromDate(new Date(dateTimeText));
+    viewer.scene.requestRender();
+    setRecommendText("日時を変更しました：" + dateTimeText);
+  }
+
+  function resetCamera() {
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(START_LON, START_LAT, START_HEIGHT),
+      orientation: {
+        heading: Cesium.Math.toRadians(130),
+        pitch: Cesium.Math.toRadians(-70),
+        roll: 0
+      }
+    });
+  }
+
+  function flyToNavigationView() {
+    if (routeDataList.length === 0) {
+      alert("先に候補ルートを取得してください");
+      return;
+    }
+
+    const route = routeDataList[0];
+    const start = route.points[0];
+    const end = route.points[route.points.length - 1];
+    const heading = getHeading(start, end);
+
+    const dLat = (end.lat - start.lat) * 111000;
+    const dLng = (end.lng - start.lng) * 111000 * Math.cos((start.lat * Math.PI) / 180);
+    const routeLength = Math.sqrt(dLat * dLat + dLng * dLng);
+    const height = Math.max(routeLength * 1.8, 800);
+
+    const t = 0.30;
+    const centerLat = start.lat + (end.lat - start.lat) * t;
+    const centerLng = start.lng + (end.lng - start.lng) * t;
+
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(centerLng, centerLat, height),
+      orientation: {
+        heading: heading,
+        pitch: Cesium.Math.toRadians(-90),
+        roll: 0
+      },
+      duration: 1.5
+    });
+  }
+
+  async function geocode(placeName) {
+    const url =
+      "https://maps.googleapis.com/maps/api/geocode/json" +
+      "?address=" + encodeURIComponent(placeName) +
+      "&key=" + API_KEY;
+
+    const response = await fetch(url);
+    const data = await response.json();
+
+    if (!data.results || data.results.length === 0) {
+      let message = "場所が見つかりません: " + placeName;
+      if (data.error_message) message += "\n" + data.error_message;
+      if (data.status) message += "\nstatus: " + data.status;
+      throw new Error(message);
+    }
+
+    const location = data.results[0].geometry.location;
+    return { lat: location.lat, lng: location.lng };
+  }
+
+  async function getRoutes() {
+    document.getElementById("waypoint").value = document.getElementById("waypoint").value.trim();
+
+    const originText      = document.getElementById("origin").value.trim();
+    const destinationText = document.getElementById("destination").value.trim();
+    const waypointText    = document.getElementById("waypoint").value.trim();
+    const resultDiv       = document.getElementById("result");
+
+    resultDiv.innerText = "候補ルートを取得中...";
+    clearRoutes();
+    routeDataList = [];
+
+    try {
+      const origin      = await geocode(originText);
+      const destination = await geocode(destinationText);
+      let waypoint = null;
+      if (waypointText !== "") waypoint = await geocode(waypointText);
+
+      let text = "";
+      const normalRoutes = await fetchRoutes(origin, destination, null);
+      text += "候補ルート数：" + normalRoutes.length + "\n\n";
+
+      normalRoutes.forEach((route, index) => {
+        const routeNumber = routeDataList.length + 1;
+        addRouteToMapAndList(route, "ルート" + routeNumber, routeDataList.length);
+        const minutes = Math.round(Number(route.duration.replace("s", "")) / 60);
+        text += "ルート" + routeNumber + "\n";
+        text += "距離：" + route.distanceMeters + " m\n";
+        text += "時間：約" + minutes + " 分\n";
+        if (route.description) text += "説明：" + route.description + "\n";
+        text += "\n";
+      });
+
+      if (waypoint !== null) {
+        const waypointRoutes = await fetchRoutes(origin, destination, waypoint);
+        const greenRoutes = waypointRoutes.slice(0, 1);
+
+        text += "緑の多い地点を通る追加候補ルート\n";
+        text += "経由点：" + waypointText + "\n";
+        text += "追加ルート数：" + greenRoutes.length + "\n\n";
+
+        greenRoutes.forEach((route, index) => {
+          const routeNumber = routeDataList.length + 1;
+          addRouteToMapAndList(route, "ルート" + routeNumber, routeDataList.length);
+          const minutes = Math.round(Number(route.duration.replace("s", "")) / 60);
+          text += "ルート" + routeNumber + "\n";
+          text += "距離：" + route.distanceMeters + " m\n";
+          text += "時間：約" + minutes + " 分\n";
+          if (route.description) text += "説明：" + route.description + "\n";
+          text += "\n";
+        });
+      }
+
+      if (routeDataList.length === 0) {
+        resultDiv.innerText = "候補ルートが見つかりませんでした。\n始点・終点・経由点の場所名を確認してください。";
+        return;
+      }
+
+      resultDiv.innerText = text;
+      flyToAllRoutes();
+
+    } catch (error) {
+      resultDiv.innerText = "エラー：\n" + error.message;
+      console.error(error);
+    }
+  }
+
+  async function fetchRoutes(origin, destination, waypoint) {
+    const url = "https://routes.googleapis.com/directions/v2:computeRoutes";
+
+    const body = {
+      origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lng } } },
+      destination: { location: { latLng: { latitude: destination.lat, longitude: destination.lng } } },
+      travelMode: "WALK",
+      computeAlternativeRoutes: true,
+      languageCode: "ja-JP",
+      units: "METRIC"
+    };
+
+    if (waypoint !== null) {
+      body.intermediates = [{ location: { latLng: { latitude: waypoint.lat, longitude: waypoint.lng } } }];
+    }
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": API_KEY,
+        "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description"
+      },
+      body: JSON.stringify(body)
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      let message = "Routes APIでエラーが発生しました";
+      if (data.error && data.error.message) message += "\n" + data.error.message;
+      if (data.error && data.error.status) message += "\nstatus: " + data.error.status;
+      throw new Error(message);
+    }
+
+    if (!data.routes || data.routes.length === 0) return [];
+    return data.routes;
+  }
+
+  function addRouteToMapAndList(route, routeName, routeIndex) {
+    const distance = route.distanceMeters;
+    const minutes = Math.round(Number(route.duration.replace("s", "")) / 60);
+    const encoded = route.polyline.encodedPolyline;
+    const positions = decodePolyline(encoded);
+
+    drawRoute(positions, routeIndex);
+
+    routeDataList.push({
+      name: routeName,
+      distance: distance,
+      time: minutes,
+      points: positions,
+      encodedPolyline: encoded,
+      shadeRate: null,
+      greenRate: null,
+      gradient: null
+    });
+  }
+
+  function getRouteDisplayColor(index) {
+    const colors = [
+      Cesium.Color.RED,
+      Cesium.Color.BLUE,
+      Cesium.Color.LIME,
+      Cesium.Color.PURPLE,
+      Cesium.Color.ORANGE
+    ];
+    return colors[index % colors.length];
+  }
+
+  function getRouteOffsetMeters(index) {
+    const offsets = [0, -3, 3, -6, 6];
+    return offsets[index % offsets.length];
+  }
+
+  function offsetPointForDisplay(point, prevPoint, nextPoint, offsetMeters) {
+    if (offsetMeters === 0 || !prevPoint || !nextPoint) return point;
+
+    const latRad = Cesium.Math.toRadians(point.lat);
+    const dx = (nextPoint.lng - prevPoint.lng) * 111000 * Math.cos(latRad);
+    const dy = (nextPoint.lat - prevPoint.lat) * 111000;
+    const length = Math.sqrt(dx * dx + dy * dy);
+
+    if (length === 0) return point;
+
+    const nx = -dy / length;
+    const ny = dx / length;
+    const offsetX = nx * offsetMeters;
+    const offsetY = ny * offsetMeters;
+    const latOffset = offsetY / 111000;
+    const lngOffset = offsetX / (111000 * Math.cos(latRad));
+
+    return { lat: point.lat + latOffset, lng: point.lng + lngOffset };
+  }
+
+  function drawRoute(points, index) {
+    const color = getRouteDisplayColor(index);
+    const offsetMeters = getRouteOffsetMeters(index);
+
+    let densePoints = [];
+    let group = [];
+
+    for (let i = 0; i < points.length - 1; i++) {
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      for (let t = 0; t <= 1; t += 0.02) {
+        densePoints.push({ lat: p1.lat + (p2.lat - p1.lat) * t, lng: p1.lng + (p2.lng - p1.lng) * t });
+      }
+    }
+
+    const displayPositions = densePoints.map((p, i) => {
+      const prevP = densePoints[Math.max(i - 1, 0)];
+      const nextP = densePoints[Math.min(i + 1, densePoints.length - 1)];
+      const displayPoint = offsetPointForDisplay(p, prevP, nextP, offsetMeters);
+      return Cesium.Cartesian3.fromDegrees(displayPoint.lng, displayPoint.lat, 210);
+    });
+
+    const lineEntity = viewer.entities.add({
+      polyline: {
+        positions: displayPositions,
+        width: 16,
+        material: color.withAlpha(0.85),
+        clampToGround: false,
+        depthFailMaterial: color.withAlpha(0.5),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY
+      }
+    });
+
+    routeEntities.push(lineEntity);
+    group.push(lineEntity);
+
+    densePoints.forEach((p, i) => {
+      const prevP = densePoints[Math.max(i - 1, 0)];
+      const nextP = densePoints[Math.min(i + 1, densePoints.length - 1)];
+      const displayPoint = offsetPointForDisplay(p, prevP, nextP, offsetMeters);
+
+      const pointEntity = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(displayPoint.lng, displayPoint.lat, 215),
+        point: {
+          pixelSize: 9,
+          color: color.withAlpha(0.9),
+          outlineWidth: 0,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+
+      routeEntities.push(pointEntity);
+      group.push(pointEntity);
+    });
+
+    if (densePoints.length > 0) {
+      const labelRates = [0.25, 0.45, 0.65, 0.82, 0.35];
+      const labelIndex = Math.floor(densePoints.length * labelRates[index % labelRates.length]);
+      const safeLabelIndex = Math.min(Math.max(labelIndex, 0), densePoints.length - 1);
+      const labelBase = densePoints[safeLabelIndex];
+      const prevP = densePoints[Math.max(safeLabelIndex - 1, 0)];
+      const nextP = densePoints[Math.min(safeLabelIndex + 1, densePoints.length - 1)];
+      const labelPoint = offsetPointForDisplay(labelBase, prevP, nextP, offsetMeters);
+
+      const labelEntity = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(labelPoint.lng, labelPoint.lat, 260),
+        label: {
+          text: "ルート" + (index + 1),
+          font: "bold 48px sans-serif",
+          fillColor: color,
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 8,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          pixelOffset: new Cesium.Cartesian2(0, -20),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          eyeOffset: new Cesium.Cartesian3(0, 0, -50),
+          showBackground: true,
+          backgroundColor: Cesium.Color.WHITE.withAlpha(0.80),
+          backgroundPadding: new Cesium.Cartesian2(12, 8)
+        }
+      });
+
+      routeEntities.push(labelEntity);
+      group.push(labelEntity);
+    }
+
+    routeEntityGroups[index] = group;
+  }
+
+  function clearRoutes() {
+    for (const entity of routeEntities) {
+      viewer.entities.remove(entity);
+    }
+    if (recommendedLabelEntity) {
+      viewer.entities.remove(recommendedLabelEntity);
+      recommendedLabelEntity = null;
+    }
+    routeEntities = [];
+    routeEntityGroups = [];
+    routeDataList = [];
+    setRecommendText("おすすめ結果がここに表示されます");
+    document.getElementById("timeResult").innerText = "時間別日陰率評価の結果がここに表示されます";
+  }
+
+  function flyToAllRoutes() {
+    if (routeEntities.length > 0) {
+      viewer.flyTo(routeEntities, { duration: 1.5 });
+    }
+  }
+
+  function flyToRecommendedOverview(routeName) {
+    if (routeDataList.length === 0) return;
+
+    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+    routeDataList.forEach(route => {
+      route.points.forEach(p => {
+        minLat = Math.min(minLat, p.lat);
+        maxLat = Math.max(maxLat, p.lat);
+        minLng = Math.min(minLng, p.lng);
+        maxLng = Math.max(maxLng, p.lng);
+      });
+    });
+
+    const centerLat = (minLat + maxLat) / 2;
+    const centerLng = (minLng + maxLng) / 2;
+    const latDiff = maxLat - minLat;
+    const lngDiff = maxLng - minLng;
+    const maxDiff = Math.max(latDiff, lngDiff);
+    let height = maxDiff * 111000 * 2.4;
+    height = Math.max(height, 900);
+    height = Math.min(height, 5000);
+
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(centerLng, centerLat, height),
+      orientation: {
+        heading: Cesium.Math.toRadians(0),
+        pitch: Cesium.Math.toRadians(-90),
+        roll: 0
+      },
+      duration: 1.5
+    });
+  }
+
+  function decodePolyline(encoded) {
+    let points = [];
+    let index = 0, lat = 0, lng = 0;
+
+    while (index < encoded.length) {
+      let b, shift = 0, result = 0;
+      do {
+        b = encoded.charCodeAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      const dlat = (result & 1) ? ~(result >> 1) : (result >> 1);
+      lat += dlat;
+
+      shift = 0; result = 0;
+      do {
+        b = encoded.charCodeAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      const dlng = (result & 1) ? ~(result >> 1) : (result >> 1);
+      lng += dlng;
+
+      points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+    }
+
+    return points;
+  }
+
+  function pickSamplePoints(points, count) {
+    const samples = [];
+    if (!points || points.length === 0) return samples;
+    if (points.length <= count) return points;
+    for (let i = 0; i < count; i++) {
+      const index = Math.floor((points.length - 1) * i / (count - 1));
+      samples.push(points[index]);
+    }
+    return samples;
+  }
+
+  function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  function findLowestGroundPoint(p) {
+    const lon = p.lng;
+    const lat = p.lat;
+    const offsets = [
+      [0, 0], [0.00005, 0], [-0.00005, 0], [0, 0.00005], [0, -0.00005],
+      [0.00005, 0.00005], [-0.00005, 0.00005], [0.00005, -0.00005], [-0.00005, -0.00005]
+    ];
+
+    let lowestPoint = null;
+    let lowestHeight = Infinity;
+
+    offsets.forEach(offset => {
+      const highPosition = Cesium.Cartesian3.fromDegrees(lon + offset[0], lat + offset[1], 500);
+      const surfaceNormal = Cesium.Cartesian3.normalize(highPosition, new Cesium.Cartesian3());
+      const downRay = new Cesium.Ray(highPosition, Cesium.Cartesian3.negate(surfaceNormal, new Cesium.Cartesian3()));
+      const hit = viewer.scene.pickFromRay(downRay);
+      if (hit && hit.position) {
+        const height = Cesium.Cartographic.fromCartesian(hit.position).height;
+        if (height < lowestHeight) {
+          lowestHeight = height;
+          lowestPoint = hit.position;
+        }
+      }
+    });
+
+    return lowestPoint;
+  }
+
+  function getHeading(p1, p2) {
+    const lon1 = Cesium.Math.toRadians(p1.lng);
+    const lat1 = Cesium.Math.toRadians(p1.lat);
+    const lon2 = Cesium.Math.toRadians(p2.lng);
+    const lat2 = Cesium.Math.toRadians(p2.lat);
+    const dLon = lon2 - lon1;
+    const y = Math.sin(dLon) * Math.cos(lat2);
+    const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+    return Math.atan2(y, x);
+  }
+
+  function moveCameraToRoadView(p, nextP) {
+    return new Promise(resolve => {
+      const groundPoint = findLowestGroundPoint(p);
+
+      if (!groundPoint) {
+        viewer.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(p.lng, p.lat, 250),
+          orientation: {
+            heading: getHeading(p, nextP),
+            pitch: Cesium.Math.toRadians(-10),
+            roll: 0
+          },
+          duration: 0.8,
+          complete: resolve
+        });
+        return;
+      }
+
+      const surfaceNormal = Cesium.Cartesian3.normalize(groundPoint, new Cesium.Cartesian3());
+      const cameraPosition = Cesium.Cartesian3.add(
+        groundPoint,
+        Cesium.Cartesian3.multiplyByScalar(surfaceNormal, 15, new Cesium.Cartesian3()),
+        new Cesium.Cartesian3()
+      );
+
+      viewer.camera.flyTo({
+        destination: cameraPosition,
+        orientation: {
+          heading: getHeading(p, nextP),
+          pitch: Cesium.Math.toRadians(-10),
+          roll: 0
+        },
+        duration: 0.8,
+        complete: resolve
+      });
+    });
+  }
+
+  function isPointInShadowByRay(point) {
+    const groundPoint = findLowestGroundPoint(point);
+    if (!groundPoint) return false;
+
+    const currentTime = viewer.clock.currentTime;
+    const sunPositionInertial = Cesium.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(currentTime);
+    const fixedFrameTransform = Cesium.Transforms.computeIcrfToFixedMatrix(currentTime);
+
+    if (!sunPositionInertial || !fixedFrameTransform) return false;
+
+    const sunPositionFixed = Cesium.Matrix3.multiplyByVector(fixedFrameTransform, sunPositionInertial, new Cesium.Cartesian3());
+    const rayDirection = Cesium.Cartesian3.subtract(sunPositionFixed, groundPoint, new Cesium.Cartesian3());
+    Cesium.Cartesian3.normalize(rayDirection, rayDirection);
+
+    const startPoint = Cesium.Cartesian3.add(
+      groundPoint,
+      Cesium.Cartesian3.multiplyByScalar(rayDirection, 2.0, new Cesium.Cartesian3()),
+      new Cesium.Cartesian3()
+    );
+
+    const ray = new Cesium.Ray(startPoint, rayDirection);
+    const hit = viewer.scene.pickFromRay(ray);
+
+    return !!(hit && hit.position);
+  }
+
+  function createNearbyPoints(point) {
+    const radiusMeter = 5;
+    const latRadius = radiusMeter / 111000;
+    const lngRadius = radiusMeter / (111000 * Math.cos(Cesium.Math.toRadians(point.lat)));
+    return [
+      { lat: point.lat, lng: point.lng },
+      { lat: point.lat + latRadius, lng: point.lng },
+      { lat: point.lat - latRadius, lng: point.lng },
+      { lat: point.lat, lng: point.lng + lngRadius },
+      { lat: point.lat, lng: point.lng - lngRadius },
+      { lat: point.lat + latRadius * 0.7, lng: point.lng + lngRadius * 0.7 },
+      { lat: point.lat + latRadius * 0.7, lng: point.lng - lngRadius * 0.7 },
+      { lat: point.lat - latRadius * 0.7, lng: point.lng + lngRadius * 0.7 },
+      { lat: point.lat - latRadius * 0.7, lng: point.lng - lngRadius * 0.7 },
+      { lat: point.lat + latRadius * 0.35, lng: point.lng + lngRadius * 0.9 }
+    ];
+  }
+
+  function calculateBottomHalfShadeRate() {
+    viewer.scene.render();
+    const canvas = viewer.scene.canvas;
+    const gl = viewer.scene.context._gl;
+    const width = canvas.width;
+    const height = canvas.height;
+    const pixels = new Uint8Array(4);
+    let total = 0, shadow = 0;
+    const step = 8;
+
+    for (let y = Math.floor(height * 0.5); y < height; y += step) {
+      for (let x = 0; x < width; x += step) {
+        gl.readPixels(x, height - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        const brightness = (pixels[0] + pixels[1] + pixels[2]) / 3;
+        if (brightness < 85) shadow++;
+        total++;
+      }
+    }
+
+    if (total === 0) return 0;
+    return Math.round((shadow / total) * 100);
+  }
+
+  function calculateBottomThreeQuarterGreenRate() {
+    viewer.scene.render();
+    const canvas = viewer.scene.canvas;
+    const gl = viewer.scene.context._gl;
+    const width = canvas.width;
+    const height = canvas.height;
+    const pixels = new Uint8Array(4);
+    let total = 0, green = 0;
+    const step = 8;
+    const startY = Math.floor(height * 0.25);
+
+    for (let y = startY; y < height; y += step) {
+      for (let x = 0; x < width; x += step) {
+        gl.readPixels(x, height - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        const r = pixels[0], g = pixels[1], b = pixels[2];
+        const brightness = (r + g + b) / 3;
+        const isGreen = g > 35 && g >= r * 0.9 && g >= b * 0.9 && r < 190 && b < 190 && brightness > 25;
+        if (isGreen) green++;
+        total++;
+      }
+    }
+
+    if (total === 0) return 0;
+    return Math.round((green / total) * 100);
+  }
+
+  async function loadGreenWaypoint() {
+    try {
+      const originText      = document.getElementById("origin").value.trim();
+      const destinationText = document.getElementById("destination").value.trim();
+
+      setRecommendText("衛星画像から緑の多い地点を検出中...");
+
+      const response = await fetch("/detect_green", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ origin: originText, destination: destinationText })
+      });
+
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+
+      const lat = data.green_waypoint.lat;
+      const lng = data.green_waypoint.lng;
+      const greenRate = data.green_waypoint.green_rate;
+
+      document.getElementById("waypoint").value = lat + "," + lng;
+
+      setRecommendText(
+        "衛星画像から緑の多い地点を自動設定しました。\n" +
+        "始点：" + data.origin + "\n終点：" + data.destination + "\n" +
+        "緑率：" + greenRate + "%\n経由点：" + lat + "," + lng
+      );
+
+    } catch (e) {
+      setRecommendText("緑の多い地点を検出できませんでした。\n" + e.message);
+    }
+  }
+
+  async function evaluateRouteEnvironment(route) {
+    const sampleCount = getSampleCount();
+    const samples = pickSamplePoints(route.points, sampleCount);
+    let totalShade = 0, totalGreen = 0;
+
+    for (let i = 0; i < samples.length; i++) {
+      const p = samples[i];
+      const nextP = samples[Math.min(i + 1, samples.length - 1)];
+
+      setRecommendText(
+        route.name + " を評価中...\n評価地点：" + (i + 1) + " / " + samples.length
+      );
+
+      await moveCameraToRoadView(p, nextP);
+      await sleep(500);
+
+      totalShade += calculateBottomHalfShadeRate();
+      totalGreen += calculateBottomThreeQuarterGreenRate();
+    }
+
+    return {
+      shadeRate: Math.round(totalShade / samples.length),
+      greenRate: Math.round(totalGreen / samples.length)
+    };
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+
+  function getRouteFeatureInfo(routes, route) {
+    if (!routes || routes.length === 0 || !route) return [];
+
+    const shortestRoute = routes.reduce((best, current) =>
+      current.distance < best.distance ? current : best
+    );
+    const maxShade = Math.max(...routes.map(r => r.shadeRate ?? -1));
+    const minShade = Math.min(...routes.map(r => r.shadeRate ?? 999));
+    const maxGreen = Math.max(...routes.map(r => r.greenRate ?? -1));
+    const minGrad  = Math.min(...routes.map(r => r.gradient ?? 999));
+
+    const features = [];
+    if (route.name === shortestRoute.name) {
+      features.push({ label: "最短ルート", className: "shortestText" });
+    }
+    if (route.shadeRate !== null && route.shadeRate === maxShade) {
+      features.push({ label: "日陰ルート", className: "shadeText" });
+    }
+    if (route.shadeRate !== null && route.shadeRate === minShade) {
+      features.push({ label: "日向ルート", className: "sunnyText" });
+    }
+    if (route.greenRate !== null && route.greenRate === maxGreen) {
+      features.push({ label: "緑ルート", className: "greenText" });
+    }
+    if (route.gradient !== null && route.gradient === minGrad) {
+      features.push({ label: "平坦ルート", className: "gradientText" });
+    }
+    if (features.length === 0) {
+      features.push({ label: "候補ルート", className: "" });
+    }
+    return features;
+  }
+
+  function getRouteDisplayNameHtml(routes, route) {
+    const features = getRouteFeatureInfo(routes, route);
+    const featureHtml = features.map(feature => {
+      if (feature.className === "") return escapeHtml(feature.label);
+      return `<span class="${feature.className}">${escapeHtml(feature.label)}</span>`;
+    }).join("・");
+    return `${escapeHtml(route.name)}（${featureHtml}）`;
+  }
+
+  function buildRouteSummaryHtml(routes, recommendedRoute) {
+    if (!routes || routes.length === 0) return "";
+
+    const shortestRoute = routes.reduce((best, current) =>
+      current.distance < best.distance ? current : best
+    );
+    const maxShade = Math.max(...routes.map(r => r.shadeRate ?? -1));
+    const minShade = Math.min(...routes.map(r => r.shadeRate ?? 999));
+    const maxGreen = Math.max(...routes.map(r => r.greenRate ?? -1));
+
+    let html = "";
+
+    routes.forEach(route => {
+      const isRecommended = recommendedRoute && route.name === recommendedRoute.name;
+      html += `<div class="routeSummaryCard${isRecommended ? " recommendedCard" : ""}">`;
+      html += `<div class="routeNameText">${getRouteDisplayNameHtml(routes, route)}`;
+      if (isRecommended) html += `<span class="recommendBadge">推薦</span>`;
+      html += `</div>`;
+
+      const distanceClass = route.name === shortestRoute.name ? "shortestText" : "";
+      const shadeClass    = route.shadeRate === maxShade ? "shadeText" : (route.shadeRate === minShade ? "sunnyText" : "");
+      const greenClass    = route.greenRate === maxGreen ? "greenText" : "";
+      const minGrad       = Math.min(...routes.map(r => r.gradient ?? 999));
+      const gradClass     = (route.gradient !== null && route.gradient === minGrad) ? "gradientText" : "";
+
+      // 日向率（= 100 - 日陰率）を計算して表示
+      const sunnyRate = route.shadeRate !== null ? (100 - route.shadeRate) : null;
+      const sunnyClass = route.shadeRate === minShade ? "sunnyText" : "";
+
+      html += `<div class="${distanceClass}">距離：${route.distance}m / 時間：約${route.time}分`;
+      if (route.name === shortestRoute.name) html += " ← 最短";
+      html += `</div>`;
+
+      html += `<div class="${shadeClass}">日陰率：${route.shadeRate}%`;
+      if (route.shadeRate === maxShade) html += " ← 最も高い";
+      html += `</div>`;
+
+      html += `<div class="${sunnyClass}">日向率：${sunnyRate !== null ? sunnyRate + "%" : "−"}`;
+      if (route.shadeRate === minShade) html += " ← 最も高い";
+      html += `</div>`;
+
+      html += `<div class="${greenClass}">緑視率：${route.greenRate}%`;
+      if (route.greenRate === maxGreen) html += " ← 最も高い";
+      html += `</div>`;
+
+      html += `<div class="${gradClass}">平均勾配：${route.gradient !== null ? route.gradient + "%" : "−"}`;
+      if (route.gradient !== null && route.gradient === minGrad) html += " ← 最も平坦";
+      html += `</div>`;
+
+      html += `</div>`;
+    });
+
+    return html;
+  }
+
+  // Maps JS API の動的ロード（ElevationService用）
+  let _mapsApiLoaded = false;
+  let _mapsApiPromise = null;
+
+  function loadMapsApi() {
+    if (_mapsApiLoaded) return Promise.resolve();
+    if (_mapsApiPromise) return _mapsApiPromise;
+    _mapsApiPromise = new Promise((resolve, reject) => {
+      if (window.google && window.google.maps && window.google.maps.ElevationService) {
+        _mapsApiLoaded = true; resolve(); return;
+      }
+      const cb = '__mapsReady__';
+      window[cb] = () => { _mapsApiLoaded = true; delete window[cb]; resolve(); };
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${API_KEY}&callback=${cb}`;
+      s.async = true; s.defer = true;
+      s.onerror = () => { delete window[cb]; _mapsApiPromise = null; reject(new Error('Maps JS API load failed')); };
+      document.head.appendChild(s);
+    });
+    return _mapsApiPromise;
+  }
+
+  // ElevationService（Maps JS API）を使って平均勾配を計算
+  // fetch() ではなく Maps JS API 経由にすることで CORS 問題を回避
+  async function calculateRouteGradient(route) {
+    if (!route.points || route.points.length < 2 || !route.distance || route.distance < 50) return null;
+
+    const sampleCount = Math.max(Math.round(route.distance / 50), 2);
+    const sampledPoints = pickSamplePoints(route.points, sampleCount);
+
+    try {
+      await loadMapsApi();
+
+      const elevator = new google.maps.ElevationService();
+      const result = await elevator.getElevationAlongPath({
+        path: sampledPoints.map(p => ({ lat: p.lat, lng: p.lng })),
+        samples: sampleCount
+      });
+
+      const elevations = result.results.map(r => r.elevation);
+      if (elevations.length < 2) return null;
+
+      const intervalDist = route.distance / (elevations.length - 1); // m
+      let totalGradient = 0;
+      for (let i = 1; i < elevations.length; i++) {
+        const elevDiff = Math.abs(elevations[i] - elevations[i - 1]);
+        totalGradient += (elevDiff / intervalDist) * 100; // %
+      }
+
+      const avg = Math.round(totalGradient / (elevations.length - 1) * 10) / 10;
+      console.log("▶ 平均勾配:", avg, "%");
+      return avg;
+    } catch (e) {
+      console.error("▶ Elevation エラー:", e);
+      return null;
+    }
+  }
+
+  async function evaluateAllRoutesEnvironment() {
+    if (routeDataList.length === 0) {
+      alert("先に候補ルートを取得してください");
+      return;
+    }
+
+    console.time('ルート環境評価 全体');
+
+    setRecommendText(
+      "ルート環境評価中...\n評価地点を" + getSampleCount() + "点にして判定します。"
+    );
+
+    for (const route of routeDataList) {
+      console.time(route.name + ' 評価');
+      const result = await evaluateRouteEnvironment(route);
+      console.timeEnd(route.name + ' 評価');
+      route.shadeRate = result.shadeRate;
+      route.greenRate = result.greenRate;
+
+      // 50m間隔で勾配を計算（Elevation API：1回のAPIコールで完結）
+      setRecommendText(route.name + " の勾配を計算中（50m間隔）...");
+      route.gradient = await calculateRouteGradient(route);
+    }
+
+    console.timeEnd('ルート環境評価 全体');
+
+    const html =
+      "<b>ルート環境評価結果</b><br>" +
+      "評価地点数：" + getSampleCount() + "点<br><br>" +
+      buildRouteSummaryHtml(routeDataList, null);
+
+    setRecommendHtml(html);
+  }
+
+  function addHoursToTime(dateText, timeText, hourOffset) {
+    const baseDate = new Date(`${dateText}T${timeText}:00+09:00`);
+    baseDate.setHours(baseDate.getHours() + hourOffset);
+    return baseDate;
+  }
+
+  function formatTimeForDisplay(dateObj) {
+    const hour = String(dateObj.getHours()).padStart(2, "0");
+    const minute = String(dateObj.getMinutes()).padStart(2, "0");
+    return hour + ":" + minute;
+  }
+
+  function setCesiumTime(dateObj) {
+    viewer.clock.currentTime = Cesium.JulianDate.fromDate(dateObj);
+    viewer.scene.requestRender();
+  }
+
+  async function evaluateRouteShadeByRay(route) {
+    const sampleCount = getSampleCount();
+    const samples = pickSamplePoints(route.points, sampleCount);
+    let shadowCount = 0, totalCheckCount = 0;
+
+    for (let i = 0; i < samples.length; i++) {
+      const p = samples[i];
+      const nextP = samples[Math.min(i + 1, samples.length - 1)];
+
+      setTimeText(
+        route.name + " のRay日陰率評価中...\n" +
+        "評価地点：" + (i + 1) + " / " + samples.length + "\n各地点の半径5m内10点を判定"
+      );
+
+      await moveCameraToRoadView(p, nextP);
+      await sleep(500);
+
+      const checkPoints = createNearbyPoints(p);
+      let shadowPointCount = 0;
+
+      for (const checkPoint of checkPoints) {
+        if (isPointInShadowByRay(checkPoint)) {
+          shadowCount++;
+          shadowPointCount++;
+        }
+        totalCheckCount++;
+      }
+
+      console.log("評価地点" + (i + 1) + " : " + shadowPointCount + "/10 が日陰");
+    }
+
+    if (totalCheckCount === 0) return 0;
+    return Math.round((shadowCount / totalCheckCount) * 100);
+  }
+
+  async function evaluateShadeByTime() {
+    if (routeDataList.length === 0) {
+      alert("先に候補ルートを取得してください");
+      return;
+    }
+
+    const dateText = document.getElementById("dateInput").value;
+    const timeText = document.getElementById("timeInput").value;
+    const timeOffsets = [-2, -1, 0, 1, 2];
+
+    const shortestRoute = routeDataList.reduce((best, route) =>
+      route.distance < best.distance ? route : best
+    );
+
+    let results = [];
+
+    setTimeText(
+      "時間別の日陰率を評価中...\n対象ルート：" + shortestRoute.name + "\n" +
+      "指定時刻の前後2時間を評価します。\n評価地点数：" + getSampleCount() + "点\n" +
+      "各評価地点の半径5m内10点でRay判定"
+    );
+
+    for (const offset of timeOffsets) {
+      const targetDate = addHoursToTime(dateText, timeText, offset);
+      setCesiumTime(targetDate);
+      await sleep(1000);
+      const shadeRate = await evaluateRouteShadeByRay(shortestRoute);
+      results.push({ time: formatTimeForDisplay(targetDate), shadeRate: shadeRate });
+    }
+
+    const overallBest = results.reduce((best, current) =>
+      current.shadeRate > best.shadeRate ? current : best
+    );
+
+    let output = "";
+    output += "時間別日陰率評価結果\n\n";
+    output += "対象ルート：" + shortestRoute.name + "\n";
+    output += "理由：距離が最も短いルートを対象\n";
+    output += "指定時刻：" + timeText + "\n";
+    output += "評価時間：前後2時間の計5回\n";
+    output += "評価地点数：" + getSampleCount() + "点\n";
+    output += "各評価地点：半径5m内の10点でRay判定\n\n";
+    results.forEach(result => {
+      output += result.time + "：日陰率 " + result.shadeRate + "%\n";
+    });
+    output += "\n外出におすすめの時間\n";
+    output += overallBest.time + "\n";
+    output += "理由：最短ルート上で日陰率が最も高いため\n";
+    output += "日陰率：" + overallBest.shadeRate + "%";
+
+    setTimeText(output);
+  }
+
+  function loadRriCsv(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function(e) {
+      const text = e.target.result;
+      const pnn50 = calculatePnn50FromCsv(text);
+      const stressState = judgeStressByPnn50(pnn50);
+      document.getElementById("pnn50").value = pnn50;
+      document.getElementById("pnn50Result").innerText =
+        "pNN50：" + pnn50 + "%\n緊張判定：" + stressState;
+    };
+    reader.readAsText(file);
+  }
+
+  function calculatePnn50FromCsv(csvText) {
+    const lines = csvText.split(/\r?\n/);
+    let headerIndex = -1, rriIndex = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+      const cols = lines[i].split(",");
+      const index = cols.findIndex(c => c.trim().toLowerCase() === "rri");
+      if (index !== -1) {
+        headerIndex = i;
+        rriIndex = index;
+        break;
+      }
+    }
+
+    if (headerIndex === -1 || rriIndex === -1) {
+      alert("CSV内に rri 列が見つかりません");
+      return 0;
+    }
+
+    const rriList = [];
+    for (let i = headerIndex + 1; i < lines.length; i++) {
+      const cols = lines[i].split(",");
+      const rri = Number(cols[rriIndex]);
+      if (!isNaN(rri) && rri > 0) rriList.push(rri);
+    }
+
+    if (rriList.length < 2) {
+      alert("RRIデータが不足しています");
+      return 0;
+    }
+
+    let nn50Count = 0;
+    for (let i = 1; i < rriList.length; i++) {
+      if (Math.abs(rriList[i] - rriList[i - 1]) > 50) nn50Count++;
+    }
+
+    const pnn50 = (nn50Count / (rriList.length - 1)) * 100;
+    return Math.round(pnn50 * 10) / 10;
+  }
+
+  function judgeStressByPnn50(pnn50) {
+    if (pnn50 < 5)  return "緊張";
+    if (pnn50 < 15) return "やや緊張";
+    return "通常";
+  }
+
+  function highlightRecommendedRoute(routeName, recommendColor) {
+    if (!recommendColor) recommendColor = Cesium.Color.YELLOW;
+
+    const recommendedIndex = routeDataList.findIndex(route => route.name === routeName);
+
+    if (recommendedLabelEntity) {
+      viewer.entities.remove(recommendedLabelEntity);
+      recommendedLabelEntity = null;
+    }
+
+    routeEntityGroups.forEach((group, index) => {
+      if (!group) return;
+      const isRecommended = index === recommendedIndex;
+
+      group.forEach(entity => {
+        if (entity.polyline) {
+          if (isRecommended) {
+            entity.polyline.width = 24;
+            entity.polyline.material = recommendColor.withAlpha(1.0);
+            entity.polyline.depthFailMaterial = recommendColor.withAlpha(1.0);
+            entity.polyline.zIndex = 999;
+          } else {
+            entity.polyline.width = 8;
+            entity.polyline.material = Cesium.Color.GRAY.withAlpha(0.35);
+            entity.polyline.depthFailMaterial = Cesium.Color.GRAY.withAlpha(0.25);
+            entity.polyline.zIndex = 1;
+          }
+        }
+
+        if (entity.point) {
+          if (isRecommended) {
+            entity.point.pixelSize = 14;
+            entity.point.color = recommendColor.withAlpha(1.0);
+            entity.point.outlineWidth = 0;
+          } else {
+            entity.point.pixelSize = 5;
+            entity.point.color = Cesium.Color.GRAY.withAlpha(0.25);
+            entity.point.outlineWidth = 0;
+          }
+        }
+
+        if (entity.label) {
+          if (isRecommended) {
+            entity.label.show = false;
+          } else {
+            entity.label.show = true;
+            entity.label.text = "ルート" + (index + 1);
+            entity.label.font = "bold 36px sans-serif";
+            entity.label.fillColor = Cesium.Color.GRAY.withAlpha(0.85);
+            entity.label.outlineColor = Cesium.Color.BLACK;
+            entity.label.outlineWidth = 6;
+            entity.label.style = Cesium.LabelStyle.FILL_AND_OUTLINE;
+            entity.label.pixelOffset = new Cesium.Cartesian2(0, -20);
+            entity.label.showBackground = false;
+            entity.label.eyeOffset = new Cesium.Cartesian3(0, 0, -50);
+          }
+        }
+      });
+    });
+
+    if (recommendedIndex >= 0 && routeDataList[recommendedIndex]) {
+      const route = routeDataList[recommendedIndex];
+      const pts = route.points;
+
+      if (pts && pts.length > 0) {
+        const pIdx = Math.min(Math.floor(pts.length * 0.25), pts.length - 1);
+        const p     = pts[pIdx];
+        const pPrev = pts[Math.max(pIdx - 1, 0)];
+        const pNext = pts[Math.min(pIdx + 1, pts.length - 1)];
+
+        const dLng = pNext.lng - pPrev.lng;
+        const dLat = pNext.lat - pPrev.lat;
+        const len  = Math.sqrt(dLng * dLng + dLat * dLat);
+
+        let perpLng = 0, perpLat = 0.002;
+        if (len > 0) {
+          const scale = 0.002 / len;
+          perpLng = -dLat * scale;
+          perpLat =  dLng * scale;
+        }
+
+        recommendedLabelEntity = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(p.lng + perpLng, p.lat + perpLat, 350),
+          label: {
+            text: "推薦ルート",
+            font: "bold 56px sans-serif",
+            fillColor: recommendColor,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 8,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            verticalOrigin: Cesium.VerticalOrigin.CENTER,
+            horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
+            pixelOffset: new Cesium.Cartesian2(10, 0),
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            eyeOffset: new Cesium.Cartesian3(0, 0, -100),
+            showBackground: true,
+            backgroundColor: Cesium.Color.BLACK.withAlpha(0.5),
+            backgroundPadding: new Cesium.Cartesian2(14, 10)
+          }
+        });
+      }
+    }
+  }
+
+  function recommendRoute() {
+    let routes;
+
+    if (routeDataList.length > 0 && routeDataList[0].shadeRate !== null) {
+      routes = routeDataList;
+    } else {
+      routes = [
+        { name: "ルート1", distance: 1048, time: 14, shadeRate: 55, greenRate: 25 },
+        { name: "ルート2", distance: 1059, time: 14, shadeRate: 70, greenRate: 20 },
+        { name: "ルート3", distance: 1184, time: 16, shadeRate: 45, greenRate: 40 }
+      ];
+    }
+
+    // 通常：距離が最短
+    const normalRoute = routes.reduce((best, route) =>
+      route.distance < best.distance ? route : best
+    );
+
+    // 暑熱：日陰率が最大
+    const hotRoute = routes.reduce((best, route) =>
+      route.shadeRate > best.shadeRate ? route : best
+    );
+
+    // 寒冷：日向率が最大 ＝ 日陰率が最小
+    const coldRoute = routes.reduce((best, route) =>
+      route.shadeRate < best.shadeRate ? route : best
+    );
+
+    // 緊張：緑視率が最大
+    const stressRoute = routes.reduce((best, route) =>
+      route.greenRate > best.greenRate ? route : best
+    );
+
+    // 暑い＋緊張：日陰率＋緑視率の合計が最大
+    const hotStressRoute = routes.reduce((best, route) => {
+      const routeValue = route.shadeRate + route.greenRate;
+      const bestValue  = best.shadeRate  + best.greenRate;
+      return routeValue > bestValue ? route : best;
+    });
+
+    // 寒い＋緊張：日向率＋緑視率の合計が最大 ＝ (100-shadeRate) + greenRate
+    const coldStressRoute = routes.reduce((best, route) => {
+      const routeValue = (100 - route.shadeRate) + route.greenRate;
+      const bestValue  = (100 - best.shadeRate)  + best.greenRate;
+      return routeValue > bestValue ? route : best;
+    });
+
+    // 疲労：平均勾配が最小（最も平坦）
+    const fatigueRoutes = routes.filter(r => r.gradient !== null);
+    const fatigueRoute = fatigueRoutes.length > 0
+      ? fatigueRoutes.reduce((best, route) => route.gradient < best.gradient ? route : best)
+      : normalRoute; // 勾配未計算なら最短ルートで代替
+
+    recommendationData = {
+      routes: routes,
+      normal: {
+        title:  "普通のとき",
+        route:  normalRoute,
+        reason: "通常状態のため，距離が最も短いルートを推薦しました。"
+      },
+      hot: {
+        title:  "暑いとき",
+        route:  hotRoute,
+        reason: "暑さを感じているため，日陰率が最も高いルートを推薦しました。"
+      },
+      cold: {
+        title:  "寒いとき",
+        route:  coldRoute,
+        reason: "寒さを感じているため，日向率（日陰率が最も低い）ルートを推薦しました。"
+      },
+      fatigue: {
+        title:  "疲れているとき",
+        route:  fatigueRoute,
+        reason: "疲労状態のため，50m間隔の勾配計算で平均勾配が最も小さい（平坦な）ルートを推薦しました。"
+      },
+      stress: {
+        title:  "緊張しているとき",
+        route:  stressRoute,
+        reason: "緊張傾向があるため，緑視率が最も高いルートを推薦しました。"
+      },
+      hotStress: {
+        title:  "暑く，緊張しているとき",
+        route:  hotStressRoute,
+        reason: "暑さと緊張の両方を考慮し，日陰率と緑視率の合計が最も高いルートを推薦しました。"
+      },
+      coldStress: {
+        title:  "寒く，緊張しているとき",
+        route:  coldStressRoute,
+        reason: "寒さと緊張の両方を考慮し，日向率と緑視率の合計が最も高いルートを推薦しました。"
+      }
+    };
+
+    // pNN50 による緊張判定
+    const pnn50 = Number(document.getElementById("pnn50").value);
+    const stressState = judgeStressByPnn50(pnn50);
+    const isStressState = stressState === "緊張" || stressState === "やや緊張";
+
+    // 温熱感ボタンの状態を使用
+    const thermal = currentThermalState; // 'hot' | 'normal' | 'cold'
+
+    if (thermal === "hot" && isStressState) {
+      showStateRecommendation("hotStress");
+    } else if (thermal === "cold" && isStressState) {
+      showStateRecommendation("coldStress");
+    } else if (thermal === "hot") {
+      showStateRecommendation("hot");
+    } else if (thermal === "cold") {
+      showStateRecommendation("cold");
+    } else if (thermal === "fatigue") {
+      showStateRecommendation("fatigue");
+    } else if (isStressState) {
+      showStateRecommendation("stress");
+    } else {
+      showStateRecommendation("normal");
+    }
+  }
+
+  function showStateRecommendation(stateType) {
+    if (!recommendationData) {
+      alert("先におすすめルート判定を押してください");
+      return;
+    }
+
+    const stateColors = {
+      normal:     Cesium.Color.YELLOW,
+      hot:        Cesium.Color.CYAN,
+      cold:       Cesium.Color.fromCssColorString("#FF8C00"), // ダークオレンジ（日向）
+      fatigue:    Cesium.Color.fromCssColorString("#A0522D"), // 茶色（大地・平坦）
+      stress:     Cesium.Color.LIME,
+      hotStress:  Cesium.Color.VIOLET,
+      coldStress: Cesium.Color.fromCssColorString("#00CED1")  // ダークターコイズ
+    };
+
+    const color = stateColors[stateType] || Cesium.Color.YELLOW;
+
+    const data   = recommendationData[stateType];
+    const route  = data.route;
+    const routes = recommendationData.routes || routeDataList;
+
+    highlightRecommendedRoute(route.name, color);
+    flyToRecommendedOverview(route.name);
+
+    const html =
+      `<b>${escapeHtml(data.title)}</b><br><br>` +
+      `おすすめルート：${getRouteDisplayNameHtml(routes, route)}<br>` +
+      `理由：${escapeHtml(data.reason)}<br><br>` +
+      buildRouteSummaryHtml(routes, route) +
+      `<br>※ 下のボタンで状態別の推薦結果を切り替えられます。<br>` +
+      `普通 / 暑い / 寒い / 疲れた / 緊張 / 暑い＋緊張 / 寒い＋緊張`;
+
+    setRecommendHtml(html);
+  }
+
+  async function loadPnn50FromJson() {
+    try {
+      const response = await fetch("pnn50_result.json?time=" + Date.now());
+      if (!response.ok) throw new Error("pnn50_result.json が見つかりません");
+
+      const data = await response.json();
+      document.getElementById("pnn50").value = data.pnn50;
+      document.getElementById("pnn50Result").innerText =
+        "pNN50：" + data.pnn50 + "%\n緊張判定：" + data.stress + "\n" +
+        "読み込みファイル：" + data.file + "\n更新時刻：" + data.updated;
+
+    } catch (e) {
+      document.getElementById("pnn50Result").innerText =
+        "pNN50：未取得\npnn50_result.json を読み込めませんでした";
+      console.log("pNN50 JSON未取得", e);
+    }
+  }
+
+  loadPnn50FromJson();
+  setInterval(loadPnn50FromJson, 3000);
+
+  loadTiles();
+</script>
+</body>
+</html>
