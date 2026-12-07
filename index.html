@@ -41,6 +41,9 @@
     #gpsCoords  { font-size: 14px; color: #333; font-family: monospace; }
     #gpsSpeed   { font-size: 28px; font-weight: bold; color: #1a237e; text-align: center; margin: 6px 0; }
     #gpsSpeedUnit { font-size: 15px; color: #555; text-align: center; }
+    #calibBarOuter { background: rgba(0,0,0,0.1); border-radius: 4px; height: 8px; margin: 4px 0 6px; overflow: hidden; }
+    #calibBarInner { height: 100%; width: 0%; background: #4caf50; border-radius: 4px; transition: width 0.5s; }
+    #calibResult   { font-size: 14px; font-weight: bold; color: #1b5e20; margin-top: 4px; }
 
     @media (max-width: 600px) {
       #control {
@@ -257,6 +260,15 @@
     <button onclick="flyToGPS()">📷 現在地へ移動</button><br>
     <button onclick="setGPSAsOrigin()">📌 現在地を出発点に</button>
     <button onclick="setGPSAsDestination()">🏁 現在地を目的地に</button>
+
+    <hr style="margin:10px 0; border:none; border-top:1px solid rgba(0,0,0,0.12);">
+    <div style="font-weight:bold; font-size:14px; margin-bottom:4px;">🎯 歩行速度 基準値測定</div>
+    <div style="font-size:12px; color:#555; margin-bottom:6px;">一定ペースで3分間歩いて基準速度を記録します（すぐ計測開始）</div>
+    <div id="calibStatus" style="font-size:12px; color:#777; margin-bottom:4px;">未測定（GPS開始後に利用できます）</div>
+    <div id="calibBarOuter"><div id="calibBarInner"></div></div>
+    <button onclick="startCalibration()" id="btnStartCalib">▶ 3分間測定開始</button>
+    <button onclick="stopCalibration()" id="btnStopCalib" disabled>⏹ 中断</button>
+    <div id="calibResult"></div>
   </div>
 
   <hr>
@@ -1745,6 +1757,14 @@
   let gpsHistory   = []; // { lat, lng, timestamp }
   let gpsSpeedBuffer = []; // 直近の速度（移動平均用）
 
+  // 基準値測定
+  let calibrationMode      = false;
+  let calibrationStartTime = null;
+  let calibrationSamples   = []; // m/s
+  let calibrationTimer     = null;
+  let baselineWalkingSpeed = null; // m/s（測定完了後に設定）
+  const CALIB_TOTAL  = 180;  // 合計測定秒数（3分）
+
   function toggleGPSSection() {
     const sec = document.getElementById('gpsSection');
     const btn = document.getElementById('gpsToggleButton');
@@ -1792,6 +1812,11 @@
         if (gpsSpeedBuffer.length > 5) gpsSpeedBuffer.shift();
         const avgSpd = gpsSpeedBuffer.reduce((a, b) => a + b, 0) / gpsSpeedBuffer.length;
         document.getElementById('gpsSpeed').textContent = (avgSpd * 3.6).toFixed(1);
+
+        // 基準値測定中：有効速度（歩行範囲）を記録
+        if (calibrationMode && spd >= 0.3 && spd <= 2.5) {
+          calibrationSamples.push(spd);
+        }
       }
     }
 
@@ -1890,6 +1915,68 @@
     if (gpsHistory.length === 0) { alert('まずGPS開始ボタンを押してください'); return; }
     const last = gpsHistory[gpsHistory.length - 1];
     document.getElementById('destination').value = `${last.lat.toFixed(6)},${last.lng.toFixed(6)}`;
+  }
+
+  // ============ 歩行速度 基準値測定 ============
+  function startCalibration() {
+    if (gpsWatchId === null) {
+      alert('先に「GPS開始」を押してください');
+      return;
+    }
+    calibrationMode      = true;
+    calibrationStartTime = Date.now();
+    calibrationSamples   = [];
+    document.getElementById('calibStatus').textContent     = '🚶 計測中…';
+
+    document.getElementById('calibBarInner').style.width   = '0%';
+    document.getElementById('calibResult').textContent     = '';
+    document.getElementById('btnStartCalib').disabled      = true;
+    document.getElementById('btnStopCalib').disabled       = false;
+    calibrationTimer = setInterval(updateCalibrationProgress, 1000);
+  }
+
+  function updateCalibrationProgress() {
+    if (!calibrationMode) return;
+    const elapsed = (Date.now() - calibrationStartTime) / 1000;
+    const pct = Math.min(elapsed / CALIB_TOTAL * 100, 100);
+    document.getElementById('calibBarInner').style.width = pct.toFixed(1) + '%';
+    if (elapsed < CALIB_TOTAL) {
+      const rem = Math.ceil(CALIB_TOTAL - elapsed);
+      const n   = calibrationSamples.length;
+      document.getElementById('calibStatus').textContent = `🚶 計測中… あと${rem}秒（${n}サンプル）`;
+    } else {
+      finishCalibration();
+    }
+  }
+
+  function finishCalibration() {
+    clearInterval(calibrationTimer);
+    calibrationMode = false;
+    document.getElementById('btnStartCalib').disabled = false;
+    document.getElementById('btnStopCalib').disabled  = true;
+    document.getElementById('calibBarInner').style.width = '100%';
+
+    const valid = calibrationSamples.filter(s => s >= 0.3 && s <= 2.5);
+    if (valid.length < 10) {
+      document.getElementById('calibStatus').textContent = '⚠ サンプル不足（歩きながら測定してください）';
+      document.getElementById('calibResult').textContent = '';
+      return;
+    }
+    const avg = valid.reduce((a, b) => a + b, 0) / valid.length;
+    baselineWalkingSpeed = avg; // m/s として保存
+    const kmh = (avg * 3.6).toFixed(1);
+    const mpm = Math.round(avg * 60);
+    document.getElementById('calibStatus').textContent = `✅ 測定完了（${valid.length}サンプル）`;
+    document.getElementById('calibResult').textContent = `基準速度：${kmh} km/h（${mpm} m/分）`;
+    console.log('▶ 基準歩行速度:', kmh, 'km/h =', avg.toFixed(3), 'm/s');
+  }
+
+  function stopCalibration() {
+    clearInterval(calibrationTimer);
+    calibrationMode = false;
+    document.getElementById('calibStatus').textContent = '中断しました';
+    document.getElementById('btnStartCalib').disabled  = false;
+    document.getElementById('btnStopCalib').disabled   = true;
   }
 
   // Haversine距離計算（メートル）
