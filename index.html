@@ -1812,23 +1812,30 @@
       gpsEntity = viewer.entities.add({
         position: position,
         point: {
-          pixelSize: 18,
+          pixelSize: 20,
           color: Cesium.Color.fromCssColorString('#2979ff'),
           outlineColor: Cesium.Color.WHITE,
           outlineWidth: 3,
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY  // 地形に隠れない
         },
         label: {
-          text: '現在地',
-          font: '15px sans-serif',
-          fillColor: Cesium.Color.WHITE,
+          text: '📍現在地',
+          font: 'bold 15px sans-serif',
+          fillColor: Cesium.Color.fromCssColorString('#2979ff'),
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-          outlineWidth: 2,
-          outlineColor: Cesium.Color.fromCssColorString('#2979ff'),
+          outlineWidth: 3,
+          outlineColor: Cesium.Color.WHITE,
           verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-          pixelOffset: new Cesium.Cartesian2(0, -24),
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+          pixelOffset: new Cesium.Cartesian2(0, -28),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY  // 地形に隠れない
         }
+      });
+      // 初回取得時は自動でカメラを移動
+      viewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(lng, lat, 800),
+        duration: 1.5
       });
     } else {
       gpsEntity.position = new Cesium.ConstantPositionProperty(position);
