@@ -1806,35 +1806,64 @@
     document.getElementById('gpsStatus').textContent = msgs[err.code] || err.message;
   }
 
-  function updateGPSMarker(lat, lng) {
-    const position = Cesium.Cartesian3.fromDegrees(lng, lat);
+  async function updateGPSMarker(lat, lng) {
+    // その地点の地形高度を取得して+20mに配置
+    let height = 300; // フォールバック（取得失敗時）
+    try {
+      // まずシーン上の実際の3Dタイル高度を試みる
+      const cartographic = Cesium.Cartographic.fromDegrees(lng, lat);
+      let sampled = null;
+      if (viewer.scene.sampleHeightSupported) {
+        const results = await viewer.scene.sampleHeightMostDetailed([cartographic]);
+        if (results[0].height !== undefined && !isNaN(results[0].height)) {
+          sampled = results[0].height;
+        }
+      }
+      // 3Dタイル高度が取れなければ地形プロバイダを使う
+      if (sampled === null || sampled === undefined) {
+        const positions = [Cesium.Cartographic.fromDegrees(lng, lat)];
+        const terrainResults = await Cesium.sampleTerrainMostDetailed(viewer.terrainProvider, positions);
+        if (terrainResults[0].height !== undefined && !isNaN(terrainResults[0].height)) {
+          sampled = terrainResults[0].height;
+        }
+      }
+      if (sampled !== null && sampled !== undefined) {
+        height = sampled + 20;
+        console.log('▶ GPS地形高度:', Math.round(sampled), 'm → マーカー高度:', Math.round(height), 'm');
+      }
+    } catch (e) {
+      console.warn('▶ GPS地形高度取得失敗、フォールバック使用:', e);
+    }
+
+    const position = Cesium.Cartesian3.fromDegrees(lng, lat, height);
     if (!gpsEntity) {
       gpsEntity = viewer.entities.add({
         position: position,
         point: {
-          pixelSize: 20,
+          pixelSize: 24,
           color: Cesium.Color.fromCssColorString('#2979ff'),
           outlineColor: Cesium.Color.WHITE,
-          outlineWidth: 3,
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          disableDepthTestDistance: Number.POSITIVE_INFINITY  // 地形に隠れない
+          outlineWidth: 4,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
         },
         label: {
           text: '📍現在地',
-          font: 'bold 15px sans-serif',
-          fillColor: Cesium.Color.fromCssColorString('#2979ff'),
+          font: 'bold 16px sans-serif',
+          fillColor: Cesium.Color.WHITE,
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-          outlineWidth: 3,
-          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 4,
+          outlineColor: Cesium.Color.fromCssColorString('#2979ff'),
           verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-          pixelOffset: new Cesium.Cartesian2(0, -28),
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          disableDepthTestDistance: Number.POSITIVE_INFINITY  // 地形に隠れない
+          pixelOffset: new Cesium.Cartesian2(0, -32),
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          showBackground: true,
+          backgroundColor: Cesium.Color.fromCssColorString('#2979ff').withAlpha(0.8),
+          backgroundPadding: new Cesium.Cartesian2(8, 4)
         }
       });
-      // 初回取得時は自動でカメラを移動
+      // 初回: 地形高度+300mからカメラを移動
       viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(lng, lat, 800),
+        destination: Cesium.Cartesian3.fromDegrees(lng, lat, height + 300),
         duration: 1.5
       });
     } else {
