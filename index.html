@@ -25,9 +25,41 @@
       padding: 18px;
       border-radius: 12px;
       z-index: 10;
-      width: 540px;
+      width: min(540px, calc(100vw - 20px));
       max-height: 90vh;
       overflow-y: auto;
+    }
+
+    /* GPS パネル */
+    #gpsPanel {
+      background: #e8f0fe;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin: 6px 0;
+    }
+    #gpsStatus  { font-size: 15px; color: #555; margin: 4px 0; }
+    #gpsCoords  { font-size: 14px; color: #333; font-family: monospace; }
+    #gpsSpeed   { font-size: 28px; font-weight: bold; color: #1a237e; text-align: center; margin: 6px 0; }
+    #gpsSpeedUnit { font-size: 15px; color: #555; text-align: center; }
+
+    @media (max-width: 600px) {
+      #control {
+        top: auto;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        border-radius: 14px 14px 0 0;
+        max-height: 60vh;
+        width: 100%;
+        padding: 12px 14px;
+      }
+      button {
+        padding: 12px 10px;
+        font-size: 16px;
+      }
+      input, select {
+        font-size: 16px;
+      }
     }
 
     input, select {
@@ -203,6 +235,28 @@
     <button onclick="flyToNavigationView()">ナビ表示</button>
     <button onclick="evaluateAllRoutesEnvironment()">ルート環境評価</button>
     <button onclick="evaluateShadeByTime()">時間別日陰率評価</button>
+  </div>
+
+  <hr>
+
+  <div class="sectionHeader">
+    <span>📍 GPS・現在地</span>
+    <button class="toggleButton" onclick="toggleGPSSection()" id="gpsToggleButton">−</button>
+  </div>
+
+  <div id="gpsSection">
+    <div id="gpsPanel">
+      <div id="gpsStatus">GPSは停止中</div>
+      <div id="gpsCoords">−</div>
+      <div id="gpsSpeed">−</div>
+      <div id="gpsSpeedUnit">km/h（歩行速度）</div>
+    </div>
+
+    <button onclick="startGPS()" id="btnStartGPS">🛰 GPS開始</button>
+    <button onclick="stopGPS()"  id="btnStopGPS" disabled>⏹ 停止</button>
+    <button onclick="flyToGPS()">📷 現在地へ移動</button><br>
+    <button onclick="setGPSAsOrigin()">📌 現在地を出発点に</button>
+    <button onclick="setGPSAsDestination()">🏁 現在地を目的地に</button>
   </div>
 
   <hr>
@@ -1683,6 +1737,136 @@
   setInterval(loadPnn50FromJson, 3000);
 
   loadTiles();
+
+  // ===================== GPS 機能 =====================
+
+  let gpsWatchId   = null;
+  let gpsEntity    = null;
+  let gpsHistory   = []; // { lat, lng, timestamp }
+  let gpsSpeedBuffer = []; // 直近の速度（移動平均用）
+
+  function toggleGPSSection() {
+    const sec = document.getElementById('gpsSection');
+    const btn = document.getElementById('gpsToggleButton');
+    if (sec.style.display === 'none') { sec.style.display = ''; btn.textContent = '−'; }
+    else                              { sec.style.display = 'none'; btn.textContent = '+'; }
+  }
+
+  function startGPS() {
+    if (!navigator.geolocation) { alert('このブラウザはGPSに対応していません'); return; }
+    document.getElementById('gpsStatus').textContent = '取得中...';
+    gpsWatchId = navigator.geolocation.watchPosition(
+      onGPSSuccess, onGPSError,
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
+    );
+    document.getElementById('btnStartGPS').disabled = true;
+    document.getElementById('btnStopGPS').disabled  = false;
+  }
+
+  function stopGPS() {
+    if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+    document.getElementById('gpsStatus').textContent   = 'GPSは停止中';
+    document.getElementById('btnStartGPS').disabled    = false;
+    document.getElementById('btnStopGPS').disabled     = true;
+  }
+
+  function onGPSSuccess(pos) {
+    const lat = pos.coords.latitude;
+    const lng = pos.coords.longitude;
+    const acc = pos.coords.accuracy;
+    const ts  = pos.timestamp;
+
+    // 履歴に追加（最大20点）
+    gpsHistory.push({ lat, lng, timestamp: ts });
+    if (gpsHistory.length > 20) gpsHistory.shift();
+
+    // 歩行速度を計算（直近2点の移動平均）
+    if (gpsHistory.length >= 2) {
+      const prev = gpsHistory[gpsHistory.length - 2];
+      const curr = gpsHistory[gpsHistory.length - 1];
+      const dist = haversineDistance(prev.lat, prev.lng, curr.lat, curr.lng); // m
+      const dt   = (curr.timestamp - prev.timestamp) / 1000; // s
+      if (dt > 0.5 && dt < 30) { // ノイズ除去：0.5〜30秒の間隔のみ採用
+        const spd = dist / dt; // m/s
+        gpsSpeedBuffer.push(spd);
+        if (gpsSpeedBuffer.length > 5) gpsSpeedBuffer.shift();
+        const avgSpd = gpsSpeedBuffer.reduce((a, b) => a + b, 0) / gpsSpeedBuffer.length;
+        document.getElementById('gpsSpeed').textContent = (avgSpd * 3.6).toFixed(1);
+      }
+    }
+
+    document.getElementById('gpsStatus').textContent = `精度: ±${Math.round(acc)}m`;
+    document.getElementById('gpsCoords').textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+
+    updateGPSMarker(lat, lng);
+  }
+
+  function onGPSError(err) {
+    const msgs = { 1: '位置情報の使用が拒否されました', 2: '位置を取得できませんでした', 3: 'タイムアウトしました' };
+    document.getElementById('gpsStatus').textContent = msgs[err.code] || err.message;
+  }
+
+  function updateGPSMarker(lat, lng) {
+    const position = Cesium.Cartesian3.fromDegrees(lng, lat);
+    if (!gpsEntity) {
+      gpsEntity = viewer.entities.add({
+        position: position,
+        point: {
+          pixelSize: 18,
+          color: Cesium.Color.fromCssColorString('#2979ff'),
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 3,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+        },
+        label: {
+          text: '現在地',
+          font: '15px sans-serif',
+          fillColor: Cesium.Color.WHITE,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          outlineWidth: 2,
+          outlineColor: Cesium.Color.fromCssColorString('#2979ff'),
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          pixelOffset: new Cesium.Cartesian2(0, -24),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+        }
+      });
+    } else {
+      gpsEntity.position = new Cesium.ConstantPositionProperty(position);
+    }
+  }
+
+  function flyToGPS() {
+    if (gpsHistory.length === 0) { alert('まずGPS開始ボタンを押してください'); return; }
+    const last = gpsHistory[gpsHistory.length - 1];
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(last.lng, last.lat, 500),
+      duration: 1.5
+    });
+  }
+
+  function setGPSAsOrigin() {
+    if (gpsHistory.length === 0) { alert('まずGPS開始ボタンを押してください'); return; }
+    const last = gpsHistory[gpsHistory.length - 1];
+    document.getElementById('origin').value = `${last.lat.toFixed(6)},${last.lng.toFixed(6)}`;
+  }
+
+  function setGPSAsDestination() {
+    if (gpsHistory.length === 0) { alert('まずGPS開始ボタンを押してください'); return; }
+    const last = gpsHistory[gpsHistory.length - 1];
+    document.getElementById('destination').value = `${last.lat.toFixed(6)},${last.lng.toFixed(6)}`;
+  }
+
+  // Haversine距離計算（メートル）
+  function haversineDistance(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat/2)**2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLng/2)**2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  }
+
 </script>
 </body>
 </html>
