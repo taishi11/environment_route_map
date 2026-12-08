@@ -44,6 +44,9 @@
     #calibBarOuter { background: rgba(0,0,0,0.1); border-radius: 4px; height: 8px; margin: 4px 0 6px; overflow: hidden; }
     #calibBarInner { height: 100%; width: 0%; background: #4caf50; border-radius: 4px; transition: width 0.5s; }
     #calibResult   { font-size: 14px; font-weight: bold; color: #1b5e20; margin-top: 4px; }
+    #fatigueBadge  { font-size: 17px; font-weight: bold; text-align: center; padding: 6px 10px;
+                     border-radius: 8px; margin: 4px 0; display: none; }
+    #fatigueSpeedInfo { font-size: 12px; color: #444; margin: 2px 0 4px; font-family: monospace; }
 
     @media (max-width: 600px) {
       #control {
@@ -269,6 +272,19 @@
     <button onclick="startCalibration()" id="btnStartCalib">▶ 3分間測定開始</button>
     <button onclick="stopCalibration()" id="btnStopCalib" disabled>⏹ 中断</button>
     <div id="calibResult"></div>
+
+    <hr style="margin:10px 0; border:none; border-top:1px solid rgba(0,0,0,0.12);">
+    <div style="font-weight:bold; font-size:14px; margin-bottom:4px;">🔋 疲労状態モニタリング</div>
+    <div style="font-size:11px; color:#555; margin-bottom:4px;">
+      停止区間を除外し，持続的な速度低下で判定（直近2分間）
+    </div>
+    <div id="fatigueRequirement" style="font-size:12px; color:#888; margin-bottom:4px;">
+      ※ 基準値測定後に利用できます
+    </div>
+    <div id="fatigueSpeedInfo"></div>
+    <div id="fatigueBadge"></div>
+    <button onclick="startFatigueMonitor()" id="btnStartFatigue" disabled>▶ モニタリング開始</button>
+    <button onclick="stopFatigueMonitor()" id="btnStopFatigue" disabled>⏹ 停止</button>
   </div>
 
   <hr>
@@ -1765,6 +1781,15 @@
   let baselineWalkingSpeed = null; // m/s（測定完了後に設定）
   const CALIB_TOTAL  = 180;  // 合計測定秒数（3分）
 
+  // 疲労モニタリング
+  let fatigueMonitorActive = false;
+  let fatigueSpeedWindow   = []; // {spd(m/s), time(ms)}  ← 停止除外済みサンプル
+  const FATIGUE_WINDOW_SEC  = 120;   // 判定ウィンドウ：直近2分間
+  const FATIGUE_MIN_SAMPLES = 6;     // 最低サンプル数（少ないうちは判定しない）
+  const FATIGUE_RATIO       = 0.85;  // 基準の85%未満 → 「遅い」と見なす
+  const FATIGUE_WARN_RATIO  = 0.92;  // 基準の92%未満 → 注意
+  const FATIGUE_SUSTAINED   = 0.75;  // 75%以上のサンプルが「遅い」→ 持続的低下と判定
+
   function toggleGPSSection() {
     const sec = document.getElementById('gpsSection');
     const btn = document.getElementById('gpsToggleButton');
@@ -1816,6 +1841,15 @@
         // 基準値測定中：有効速度（歩行範囲）を記録
         if (calibrationMode && spd >= 0.3 && spd <= 2.5) {
           calibrationSamples.push(spd);
+        }
+
+        // 疲労モニタリング中：停止（spd<0.3）を除外して記録
+        if (fatigueMonitorActive && baselineWalkingSpeed && spd >= 0.3) {
+          fatigueSpeedWindow.push({ spd, time: Date.now() });
+          // ウィンドウ外（2分以上前）のサンプルを削除
+          const cutoff = Date.now() - FATIGUE_WINDOW_SEC * 1000;
+          fatigueSpeedWindow = fatigueSpeedWindow.filter(s => s.time > cutoff);
+          updateFatigueJudgment();
         }
       }
     }
@@ -1969,6 +2003,9 @@
     document.getElementById('calibStatus').textContent = `✅ 測定完了（${valid.length}サンプル）`;
     document.getElementById('calibResult').textContent = `基準速度：${kmh} km/h（${mpm} m/分）`;
     console.log('▶ 基準歩行速度:', kmh, 'km/h =', avg.toFixed(3), 'm/s');
+    // 疲労モニタリングを解禁
+    document.getElementById('btnStartFatigue').disabled    = false;
+    document.getElementById('fatigueRequirement').textContent = `基準速度 ${kmh} km/h が設定されました`;
   }
 
   function stopCalibration() {
@@ -1977,6 +2014,69 @@
     document.getElementById('calibStatus').textContent = '中断しました';
     document.getElementById('btnStartCalib').disabled  = false;
     document.getElementById('btnStopCalib').disabled   = true;
+  }
+
+  // ============ 疲労状態モニタリング ============
+  function startFatigueMonitor() {
+    if (!baselineWalkingSpeed) { alert('先に基準値を測定してください'); return; }
+    if (gpsWatchId === null)   { alert('先にGPSを開始してください'); return; }
+    fatigueMonitorActive = true;
+    fatigueSpeedWindow   = [];
+    document.getElementById('btnStartFatigue').disabled    = true;
+    document.getElementById('btnStopFatigue').disabled     = false;
+    document.getElementById('fatigueBadge').style.display  = '';
+    document.getElementById('fatigueBadge').textContent    = 'データ収集中…';
+    document.getElementById('fatigueBadge').style.background = '#f5f5f5';
+    document.getElementById('fatigueBadge').style.color    = '#555';
+    document.getElementById('fatigueSpeedInfo').textContent = '停止区間を除外して計測中';
+  }
+
+  function stopFatigueMonitor() {
+    fatigueMonitorActive = false;
+    document.getElementById('btnStartFatigue').disabled = false;
+    document.getElementById('btnStopFatigue').disabled  = true;
+    document.getElementById('fatigueBadge').style.display = 'none';
+    document.getElementById('fatigueSpeedInfo').textContent = '';
+  }
+
+  function updateFatigueJudgment() {
+    const n = fatigueSpeedWindow.length;
+    const badge = document.getElementById('fatigueBadge');
+
+    if (n < FATIGUE_MIN_SAMPLES) {
+      badge.textContent = `データ収集中（${n}/${FATIGUE_MIN_SAMPLES}サンプル）`;
+      return;
+    }
+
+    // 直近2分間の平均速度（停止除外済み）
+    const avg = fatigueSpeedWindow.reduce((a, b) => a + b.spd, 0) / n;
+    const ratio = avg / baselineWalkingSpeed;
+
+    // 「遅い」サンプルの割合 → 持続的低下かどうかの判定
+    const slowCount = fatigueSpeedWindow.filter(s => s.spd < baselineWalkingSpeed * FATIGUE_RATIO).length;
+    const slowRatio = slowCount / n;
+
+    const pct     = Math.round(ratio * 100);
+    const kmh     = (avg * 3.6).toFixed(1);
+    const baseKmh = (baselineWalkingSpeed * 3.6).toFixed(1);
+    document.getElementById('fatigueSpeedInfo').textContent =
+      `直近速度 ${kmh} km/h ／ 基準 ${baseKmh} km/h（${pct}%）`;
+
+    // 判定：持続的低下（75%以上のサンプルが基準の85%未満）→ 疲労
+    if (slowRatio >= FATIGUE_SUSTAINED) {
+      badge.textContent        = '⚠ 疲労状態';
+      badge.style.background   = '#ffebee';
+      badge.style.color        = '#c62828';
+    } else if (ratio < FATIGUE_WARN_RATIO) {
+      // 平均がやや低いが持続的とは言えない → 注意
+      badge.textContent        = '⚡ やや疲れ気味';
+      badge.style.background   = '#fff8e1';
+      badge.style.color        = '#e65100';
+    } else {
+      badge.textContent        = '✅ 通常状態';
+      badge.style.background   = '#e8f5e9';
+      badge.style.color        = '#2e7d32';
+    }
   }
 
   // Haversine距離計算（メートル）
